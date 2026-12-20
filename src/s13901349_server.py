@@ -1,11 +1,40 @@
 import socket
 import time
 import random
+import os
+import threading
 from flask import Flask, request, jsonify
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import ProcessPoolExecutor
 
+STATS_FILE = "stats.txt"
+stats_lock = threading.Lock()
+
 app = Flask(__name__)
+
+def load_stats():
+    stats = {}
+    if os.path.exists(STATS_FILE):
+        with open(STATS_FILE, "r") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) == 2:
+                    user, count = parts
+                    stats[user] = int(count)
+    return stats
+
+def save_stats(stats):
+    with open(STATS_FILE, "w") as f:
+        for user, count in stats.items():
+            f.write(f"{user} {count}\n")
+
+stats = load_stats()
+
+def record_request(username):
+    with stats_lock:
+        stats[username] = stats.get(username, 0) + 1
+        save_stats(stats)
+
 
 def get_one_pi_tcp():
     s = socket.create_connection(("127.0.0.1", 31416))
@@ -55,6 +84,7 @@ def legacy_pi():
     data = request.get_json(silent=True) or {}
     if not is_valid_user(data):
         return jsonify({"error": "user info error"}), 401
+    record_request(data["username"])
     if "protocol" not in data:
         return jsonify({"error": "missing field protocol"}), 400
     protocol = data.get("protocol")
@@ -87,6 +117,7 @@ def pi():
     data = request.get_json(silent=True) or {}
     if not is_valid_user(data):
         return jsonify({"error": "user info error"}), 401
+    record_request(data["username"])
     if "simulations" not in data:
         return jsonify({"error": "missing field simulations"}), 400
     simulations = data.get("simulations")
@@ -117,6 +148,17 @@ def pi():
         "pi": pi_val,
         "execution time": exec_time_ms
     }), 200
+
+@app.route("/statistics", methods=["POST"])
+def statistics():
+    data = request.get_json(silent=True) or {}
+    if not is_valid_user(data):
+        return jsonify({"error": "user info error"}), 401
+    record_request(data["username"])
+    with stats_lock:
+        current_stats = dict(stats)
+    return jsonify({"statistics": current_stats}), 200
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
